@@ -56,13 +56,18 @@ err() { echo "[boot] ERROR: $*" >&2; }
 # nh/root_env so a sudo session matches the session the user actually started
 # (notably the /data bind and the fake /proc + /sys switch).
 # Explicit caller env wins: the app sets NH_ENV_FROM_APP=1.
+# Zachyceno TADY (před jakýmkoli pozdějším `export NH_ENV_FROM_APP=1`, viz
+# session_attach_parent()) — NH_SUDO_REENTRY=1 je jediný spolehlivý signál
+# pro fakeroot/sudo cestu (čte ho guest_env() pro ELF_LOADER_L2).
 if [ "${NH_ENV_FROM_APP:-0}" != "1" ]; then
+    NH_SUDO_REENTRY=1
     ROOT_ENV_FILE="$FILES_DIR/nh/root_env"
     if [ -r "$ROOT_ENV_FILE" ]; then
         . "$ROOT_ENV_FILE" || true
         log "applied session settings from $ROOT_ENV_FILE"
     fi
 fi
+NH_SUDO_REENTRY="${NH_SUDO_REENTRY:-0}"
 
 # ─── Session tracking ───────────────────────────────────
 # Formát čte MainActivity (karta „Active Sessions"): nh/sessions/<id>.pid
@@ -490,16 +495,32 @@ pick_proot() {
         PROOT="$PREFIX/bin/proot-real"
     fi
 
-    # Fallback pro starší nasazení bez Tasku 3 (proot-real ještě neexistuje).
-    [ -x "$PROOT" ] || PROOT="$PREFIX/bin/proot"
+    # Fallback na starší nasazení bez Tasku 3 (proot-real chybí/nejde spustit)
+    # je bezpečný JEN pokud $PREFIX/bin/proot je skutečný proot, ne symlink na
+    # elf_loader. Na zařízení, kde je proot symlink a proot-real chybí, by
+    # LX_PROOT_BIN skončil na loaderu samotném -> nekonečná rekurze při první
+    # neemulované proot flagě. V tom případě raději hlasitě selhat, než
+    # guest spustit bez funkční pojistky.
+    if [ ! -x "$PREFIX/bin/proot-real" ]; then
+        if [ -L "$PREFIX/bin/proot" ]; then
+            err "proot-real missing/not executable and $PREFIX/bin/proot is the elf_loader symlink — refusing to start (would make LX_PROOT_BIN recurse into the loader)"
+            exit 1
+        fi
+        [ -x "$PROOT" ] || PROOT="$PREFIX/bin/proot"
+    fi
 
     if [ ! -x "$PROOT" ]; then
         err "proot not found or not executable: $PROOT"
         exit 1
     fi
 
-    LX_PROOT_BIN="$PREFIX/bin/proot-real"
-    [ -x "$LX_PROOT_BIN" ] || LX_PROOT_BIN="$PREFIX/bin/proot"
+    if [ -x "$PREFIX/bin/proot-real" ]; then
+        LX_PROOT_BIN="$PREFIX/bin/proot-real"
+    else
+        # Sem se dostaneme jen když $PREFIX/bin/proot NENÍ symlink (ověřeno
+        # výše) — je to skutečný proot, bezpečný i jako LX_PROOT_BIN fallback.
+        LX_PROOT_BIN="$PREFIX/bin/proot"
+    fi
 
     export PROOT LX_PROOT_BIN
 }
@@ -517,12 +538,12 @@ guest_env() {
     # neumí emulovat — MUSÍ přežít `env -i`, jinak rekurzivně volá sám sebe
     # (hardcoded fallback kandidáti v loaderu jsou dnešní $PREFIX/bin/proot).
     [ -n "${LX_PROOT_BIN:-}" ] && _e="$_e LX_PROOT_BIN=$LX_PROOT_BIN"
-    # ELF_LOADER_L2: jen na fakeroot cestě (--change-id=0:0) — statické/Go
-    # binárky (dpkg, …) bez L2 fake root nevidí; mimo fakeroot je to zbytečná
-    # režie navíc.
-    case " $PROOT_FLAGS " in
-        *" --change-id=0:0 "*) _e="$_e ELF_LOADER_L2=1" ;;
-    esac
+    # ELF_LOADER_L2: jen na fakeroot/sudo re-entry cestě (su_daemon exec, viz
+    # NH_SUDO_REENTRY výše) — statické/Go binárky (dpkg, …) bez L2 fake root
+    # nevidí. --change-id=0:0 je v PROOT_FLAGS_BASE nepodmíněně ve všech
+    # módech (fake-root UX celého guestu), takže NENÍ použitelný jako
+    # discriminator sudo cesty — NH_SUDO_REENTRY je.
+    [ "${NH_SUDO_REENTRY:-0}" = "1" ] && _e="$_e ELF_LOADER_L2=1"
     _e="$_e HOME=/root USER=root LOGNAME=root"
     _e="$_e TERM=${TERM:-xterm-256color} COLORTERM=${COLORTERM:-truecolor}"
     # Mimo referenci: UTF-8 locale pro glibc a proměnné, které čte guest `nh`.
