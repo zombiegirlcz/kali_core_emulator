@@ -428,8 +428,11 @@ session_drain() {  # $1 sid, $2 rid
 }
 
 # ─── Validate proot stack ───────────────────────────────
-if [ ! -x "$PROOT" ]; then
-    err "proot not found or not executable: $PROOT"
+# Finální binárka ($PROOT) se vybírá až v pick_proot() (volá boot_classic/
+# boot_docker, jakmile je znám $ROOTFS pro glibc test). Tady jen ověříme, že
+# aspoň jedna z kandidátních binárek existuje.
+if [ ! -x "$PREFIX/bin/proot" ] && [ ! -x "$PREFIX/bin/proot-real" ]; then
+    err "proot not found or not executable: $PREFIX/bin/proot"
     exit 1
 fi
 
@@ -465,6 +468,42 @@ apply_mode() {
     export NH_ISOLATED NH_MINIMAL NH_FAKE_SYS NH_FAKE_EFFECTIVE NH_SHARED_TMP PROOT_FLAGS
 }
 
+# ─── Vyber proot binárku (elf_loader vs. real proot) ────
+# Volat až je znám $ROOTFS (glibc test čte přímo z něj) — z boot_classic()
+# a boot_docker(), ne z main(). Jen stat-level testy ([-x]/[-e]), žádný exec:
+# boot běží na každém spawnu guest příkazu.
+#   NH_LOADER=0          -> opt-out, vždy proot-real (Task 5 ho zapojí do appky)
+#   $PREFIX/bin/proot je elf_loader (symlink, jen aarch64) a rootfs je glibc
+#                        -> proot = loader
+#   jinak                -> proot-real (jiné ABI, docker image bez glibc, …)
+# LX_PROOT_BIN musí vždy ukazovat na proot-real: elf_loader na "proot" selže
+# s neznámým flagem a sám sebe spustí jako fallback z hardcoded cest
+# (/data/.../files/usr/bin/proot) — bez LX_PROOT_BIN by to byla rekurze.
+pick_proot() {
+    local ROOTFS="$1"
+
+    if [ "${NH_LOADER:-}" = "0" ]; then
+        PROOT="$PREFIX/bin/proot-real"
+    elif [ -x "$PREFIX/bin/proot" ] && [ -e "$ROOTFS/usr/lib/aarch64-linux-gnu/libc.so.6" ]; then
+        PROOT="$PREFIX/bin/proot"
+    else
+        PROOT="$PREFIX/bin/proot-real"
+    fi
+
+    # Fallback pro starší nasazení bez Tasku 3 (proot-real ještě neexistuje).
+    [ -x "$PROOT" ] || PROOT="$PREFIX/bin/proot"
+
+    if [ ! -x "$PROOT" ]; then
+        err "proot not found or not executable: $PROOT"
+        exit 1
+    fi
+
+    LX_PROOT_BIN="$PREFIX/bin/proot-real"
+    [ -x "$LX_PROOT_BIN" ] || LX_PROOT_BIN="$PREFIX/bin/proot"
+
+    export PROOT LX_PROOT_BIN
+}
+
 # ─── Guest environment ──────────────────────────────────
 # proot se spouští přes `env -i` s explicitním seznamem proměnných (jako
 # proot-distro), guest tedy nedědí prostředí appky. Vypisuje slova VAR=VAL
@@ -474,6 +513,16 @@ guest_env() {
     # (PROOT_L2S_DIR v guestu zůstává, čte ho guest `ashell`).
     local _e="PROOT_LOADER=$LOADER PROOT_TMP_DIR=$FILES_DIR/tmp"
     [ -n "${PROOT_L2S_DIR:-}" ] && _e="$_e PROOT_L2S_DIR=$PROOT_L2S_DIR"
+    # LX_PROOT_BIN: fallback cesta pro elf_loader, kdyby narazil na flag, který
+    # neumí emulovat — MUSÍ přežít `env -i`, jinak rekurzivně volá sám sebe
+    # (hardcoded fallback kandidáti v loaderu jsou dnešní $PREFIX/bin/proot).
+    [ -n "${LX_PROOT_BIN:-}" ] && _e="$_e LX_PROOT_BIN=$LX_PROOT_BIN"
+    # ELF_LOADER_L2: jen na fakeroot cestě (--change-id=0:0) — statické/Go
+    # binárky (dpkg, …) bez L2 fake root nevidí; mimo fakeroot je to zbytečná
+    # režie navíc.
+    case " $PROOT_FLAGS " in
+        *" --change-id=0:0 "*) _e="$_e ELF_LOADER_L2=1" ;;
+    esac
     _e="$_e HOME=/root USER=root LOGNAME=root"
     _e="$_e TERM=${TERM:-xterm-256color} COLORTERM=${COLORTERM:-truecolor}"
     # Mimo referenci: UTF-8 locale pro glibc a proměnné, které čte guest `nh`.
@@ -963,6 +1012,8 @@ boot_classic() {
         return 1
     fi
 
+    pick_proot "$ROOTFS"
+
     local GUEST_SH
     GUEST_SH=$(find_sh "$ROOTFS") || {
         err "Guest shell not found in $ROOTFS (tried: bin/sh, usr/bin/sh)"
@@ -1161,6 +1212,13 @@ boot_docker() {
         err "Docker rootfs not found: $ROOTFS (hint: pull image first)"
         return 1
     fi
+
+    # Docker image own-loadnout neumíme (glibc test v pick_proot() by u
+    # některých docker images (debian) i tak prošel) — vždy reálný proot.
+    pick_proot "$ROOTFS"
+    PROOT="$PREFIX/bin/proot-real"
+    [ -x "$PROOT" ] || PROOT="$PREFIX/bin/proot"
+    export PROOT
 
     # Detect host-shell style image by rootfs structure (NOT host path)
     local IS_TERMUX_IMAGE=0
