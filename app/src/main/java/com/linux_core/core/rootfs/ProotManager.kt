@@ -21,6 +21,22 @@ class ProotConfig(
     val rootfsDir: String,
 )
 
+/**
+ * Jméno cíle, kam se nasadí reálná static proot binárka pro dané ABI.
+ * Na aarch64 jde o "proot-real" — "proot" je tam symlink na elf_loader
+ * (viz [usesLoaderSymlink]), takže reálná binárka nesmí sedět na stejné
+ * cestě (jinak by elf_loader fallback na reálný proot rekurzivně volal
+ * sám sebe přes symlink).
+ */
+internal fun prootTargetName(suffix: String): String = if (suffix == "aarch64") "proot-real" else "proot"
+
+/**
+ * Jen na aarch64 je `elf_loader` hotový a `$PREFIX/bin/proot` je tam
+ * symlink na něj (argv[0] autodetekce "proot" → proot-cli emulace).
+ * Ostatní ABI (arm, i686, x86_64) zůstávají na dnešním chování.
+ */
+internal fun usesLoaderSymlink(suffix: String): Boolean = suffix == "aarch64"
+
 object ProotManager {
     private const val TAG = "ProotManager"
     private const val NL = "\n" // Force Unix line endings
@@ -939,9 +955,76 @@ object ProotManager {
         val usrBin = File(context.filesDir, "usr/bin")
         usrBin.mkdirs()
 
-        deployArchAsset(context, "usr/bin/proot-static-$suffix", File(usrBin, "proot"))
+        val realTargetName = prootTargetName(suffix)
+        deployArchAsset(context, "usr/bin/proot-static-$suffix", File(usrBin, realTargetName))
         deployArchAsset(context, "usr/bin/loader-static-$suffix", File(usrBin, "loader"))
+
+        if (usesLoaderSymlink(suffix)) {
+            deployProotLoaderSymlink(usrBin)
+        }
     }
+
+    /**
+     * Nasadí `$PREFIX/bin/proot` jako symlink na `elf_loader` (aarch64).
+     * `elf_loader` musí v tomto okamžiku už existovat — `deployDir("usr/bin")`
+     * ho nasazuje dřív (viz [setupProotEnvironment]).
+     *
+     * Idempotentní migrace: na zařízeních s předchozí verzí APK na téhle cestě
+     * leží reálná proot binárka (regulérní soubor). Při KAŽDÉM startu ověříme,
+     * že `proot` je symlink mířící na `elf_loader` — pokud ne (regulérní
+     * soubor, nebo symlink jinam), cíl smažeme a vytvoříme znovu.
+     * `Os.symlink` na existující cestu skončí EEXIST, proto se maže předem.
+     *
+     * Pokud symlink selže (nepodporovaný FS, EPERM, ...), zalogujeme a
+     * nasadíme reálný proot i jako `proot` — appka má jet dnešním (pomalejším,
+     * ale funkčním) chováním, ne skončit bez proot binárky vůbec.
+     */
+    private fun deployProotLoaderSymlink(usrBin: File) {
+        val prootLink = File(usrBin, "proot")
+        val loaderTarget = File(usrBin, "elf_loader")
+
+        val alreadyOk =
+            try {
+                val currentTarget = android.system.Os.readlink(prootLink.absolutePath)
+                prootLink.exists() && currentTarget == loaderTarget.name
+            } catch (_: Exception) {
+                false
+            }
+        if (alreadyOk) {
+            Log.d(TAG, "proot symlink -> elf_loader uz existuje, nic nedelam")
+            return
+        }
+
+        if (prootLink.exists() || isSymlink(prootLink)) {
+            if (!prootLink.delete()) {
+                Log.w(TAG, "deployProotLoaderSymlink: nepodarilo se smazat stary ${prootLink.absolutePath}")
+            }
+        }
+
+        try {
+            android.system.Os.symlink(loaderTarget.name, prootLink.absolutePath)
+            Log.i(TAG, "Nasazen symlink ${prootLink.absolutePath} -> ${loaderTarget.name}")
+        } catch (e: Exception) {
+            Log.e(TAG, "deployProotLoaderSymlink: symlink selhal (${e.message}), fallback na realny proot i jako 'proot'", e)
+            val realProot = File(usrBin, "proot-real")
+            try {
+                realProot.copyTo(prootLink, overwrite = true)
+                prootLink.setExecutable(true, false)
+                prootLink.setReadable(true, false)
+            } catch (copyEx: Exception) {
+                Log.e(TAG, "deployProotLoaderSymlink: i fallback kopie selhala: ${copyEx.message}", copyEx)
+            }
+        }
+    }
+
+    /** True, pokud [file] existuje jako symlink (i rozbity, mimo cil). */
+    private fun isSymlink(file: File): Boolean =
+        try {
+            val path = file.toPath()
+            Files.isSymbolicLink(path)
+        } catch (_: Exception) {
+            false
+        }
 
     /**
      * Nasadí jeden arch asset (proot/loader), pokud se jeho md5 liší od
