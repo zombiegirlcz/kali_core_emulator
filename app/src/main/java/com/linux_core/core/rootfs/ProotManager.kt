@@ -540,6 +540,9 @@ object ProotManager {
         // NH_CPU_PIN_CORE, kterou `cpu_pin_apply()` v boot skriptu čte jako
         // prioritní před vlastní heuristikou.
         val cpuPinCore = loadCpuPinCore(context, distroId)
+        // Per-distro volba elf_loader vs. proot-real (NH_LOADER, Task 4/5):
+        // unset = loader zapnutý, "0" = opt-out na proot-real.
+        val loaderFlag = loaderEnvValue(loadLoaderEnabled(context, distroId))
 
         // `sudo` inside the guest is handled by su_daemon, which exec()s this
         // same boot script under real root. That child inherits only the
@@ -559,6 +562,8 @@ object ProotManager {
                     if (cpuPinCore != null) {
                         append("NH_CPU_PIN_CORE='").append(cpuPinCore).append("'\n")
                     }
+                    // LX_PROOT_BIN se NEpíše — boot si ji dopočítá z $PREFIX sám.
+                    append("NH_LOADER='").append(loaderFlag).append("'\n")
                     append("NH_EXTRA_MOUNTS='").append(extraMounts.replace("'", "'\\''")).append("'\n")
                 }
             )
@@ -577,6 +582,7 @@ object ProotManager {
                 "NH_FAKE_SYS=$fakeSysFlag",
                 "NH_BOOT_MODE=$bootMode",
                 "NH_CPU_PIN=$cpuPinFlag",
+                "NH_LOADER=$loaderFlag",
                 // The variables above are authoritative for this session, so
                 // boot must not fall back to nh/root_env.
                 "NH_ENV_FROM_APP=1",

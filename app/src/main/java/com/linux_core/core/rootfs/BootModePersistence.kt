@@ -138,3 +138,21 @@ fun saveCpuPinCore(context: Context, distroId: String, core: Int?) {
     if (core == null) editor.remove(key) else editor.putInt(key, core)
     editor.apply()
 }
+
+/**
+ * Per-distro volba `NH_LOADER` (elf_loader vs. proot-real) — `boot`'s
+ * `pick_proot()` bere `NH_LOADER=0` jako opt-out, nenastaveno = loader
+ * zapnutý. Klíč sjednocuje docker varianty přes [cpuPinKey], stejně jako
+ * CPU pin.
+ */
+private const val LOADER_PREFIX = "loader_"
+
+fun loadLoaderEnabled(context: Context, distroId: String): Boolean =
+    prefs(context).getBoolean(LOADER_PREFIX + cpuPinKey(distroId), true)
+
+fun saveLoaderEnabled(context: Context, distroId: String, enabled: Boolean) {
+    prefs(context).edit().putBoolean(LOADER_PREFIX + cpuPinKey(distroId), enabled).apply()
+}
+
+/** `NH_LOADER` env hodnota: "1" (zapnuto) / "0" (opt-out na proot-real). */
+fun loaderEnvValue(enabled: Boolean): String = if (enabled) "1" else "0"
