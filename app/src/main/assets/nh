@@ -126,11 +126,30 @@ battery_dispatch() {
         limit)
             [ $# -eq 2 ] || { echo "Použití: nh battery limit <0.5-4.0>  (ampéry)"; exit 1; }
             battery_guard_ctl limit "$2" ;;
+        stop)
+            case "$#:$2" in
+                1:)              battery_guard_ctl mez ;;
+                2:off)           battery_guard_ctl mez vyp ;;
+                3:temp)          battery_guard_ctl mez teplota "$3" ;;
+                2:[0-9]*)        battery_guard_ctl mez "${2%\%}" ;;
+                3:[0-9]*)        battery_guard_ctl mez "${2%\%}" "${3%\%}" ;;
+                *) echo "Použití: nh battery stop [<50-100> [<znovu od>] | temp <35-48> | off]"
+                   echo "  stop 80      skončí na 80 %, znovu začne na 75 %"
+                   echo "  stop 80 60   skončí na 80 %, znovu začne na 60 %"
+                   echo "  stop temp 45 zastaví se při 45 °C"
+                   echo "  stop off     nabíjet do plna"; exit 1 ;;
+            esac ;;
+        health)
+            case "$#:$2" in
+                1:)     battery_guard_ctl zivotnost ;;
+                2:full) battery_guard_ctl zivotnost mereni ;;
+                *) echo "Použití: nh battery health [full]"; exit 1 ;;
+            esac ;;
         measure)
             if [ -n "$2" ]; then battery_guard_ctl mereni "$2"; else battery_guard_ctl mereni; fi ;;
         history)         battery_guard_ctl historie ;;
         help|-h|--help)  help_battery ;;
-        *) echo "Použití: nh battery [status] | guard [on|off|toggle] | limit <A> | measure [jméno] | history"
+        *) echo "Použití: nh battery [status] | guard [on|off|toggle] | limit <A> | stop [%] | health [full] | measure [jméno] | history"
            echo "Pro nápovědu: nh battery help"; exit 1 ;;
     esac
 }
@@ -2881,7 +2900,8 @@ help_system() {
     echo "  ${WHITE}${BOLD}SYSTEM (sys)${RST} ${DIM}– Interakce se systémovými funkcemi Androidu${RST}"
     separator
     echo "  ${GREEN}battery${RST}                         Stav baterie (procento, grafický ukazatel, teplota, napětí, nabíjení)"
-    echo "  ${GREEN}battery guard|limit|measure${RST}    Hlídač a limit nabíjení (viz nh battery help)"
+    echo "  ${GREEN}battery guard|limit|stop${RST}       Hlídač, limit a konec nabíjení (viz nh battery help)"
+    echo "  ${GREEN}battery health [full]${RST}          Kontrola životnosti baterie"
     echo "  ${GREEN}volume [level]${RST}                 Zobrazit nebo nastavit hlasitost hudby (0-15)"
     echo "  ${GREEN}torch <on|off>${RST}                 Zapnout nebo vypnout svítilnu LED"
     echo "  ${GREEN}vibrate [ms]${RST}                   Vibrace zařízení na zadanou dobu (výchozí: 500 ms)"
@@ -2909,16 +2929,23 @@ help_battery() {
     echo "  ${GREEN}guard [status]${RST}                  Stav hlídače a co právě omezuje nabíjecí proud"
     echo "  ${GREEN}guard <on|off|toggle>${RST}           Zapnout / vypnout hlídač (po startu telefonu je vždy vypnutý)"
     echo "  ${GREEN}limit <0.5-4.0>${RST}                 Nejvyšší nabíjecí proud v ampérech"
+    echo "  ${GREEN}stop${RST}                            Kde nabíjení skončí a kdy zase začne"
+    echo "  ${GREEN}stop <50-100> [znovu od]${RST}        Skončit na daných procentech (bez druhého čísla začne o 5 níž)"
+    echo "  ${GREEN}stop temp <35-48>${RST}               Teplota, při které se nabíjení zastaví"
+    echo "  ${GREEN}stop off${RST}                        Nabíjet do plna (hlídání teploty zůstane)"
+    echo "  ${GREEN}health [full]${RST}                   Kontrola životnosti; full navíc změří odpor"
     echo "  ${GREEN}measure [jméno]${RST}                 Změřit vnitřní odpor (asi na půl minuty přeruší nabíjení)"
     echo "  ${GREEN}history${RST}                         Uložená měření"
     echo ""
-    echo "  ${DIM}guard, limit, measure a history potřebují root a Magisk modul nh_battery.${RST}"
+    echo "  ${DIM}Kromě status vše potřebuje root a Magisk modul nh_battery.${RST}"
     echo "  ${DIM}Nastavení (teploty, procenta): /data/adb/nh_battery.conf${RST}"
     echo ""
     echo "  ${YELLOW}Příklady:${RST}"
     echo "    nh battery"
     echo "    nh battery guard on"
     echo "    nh battery limit 3.5"
+    echo "    nh battery stop 80 60"
+    echo "    nh battery health"
     echo ""
 }
 
@@ -3864,7 +3891,7 @@ list_cmds() {
     echo "  ${WHITE}${BOLD}Všechny dostupné příkazy (krátké aliasy):${RST}"
     echo ""
     for cmd in \
-        "sys battery" "battery guard [on|off|toggle]" "battery limit <A>" "battery measure [jméno]" "battery history" \
+        "sys battery" "battery guard [on|off|toggle]" "battery limit <A>" "battery stop [% [%]|temp °C|off]" "battery health [full]" "battery measure [jméno]" "battery history" \
         "sys volume [N]" "sys torch <on|off>" "sys vibrate [ms]" \
         "sys toast <msg>" "sys clipboard get|set [text]" "sys notification -t T -c C" "sys speech" \
         "net wifi [on|off|scan|connect]" "net cell" "net location" "net map" "net ifconfig [iface]" \

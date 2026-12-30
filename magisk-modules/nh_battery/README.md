@@ -18,10 +18,26 @@ Na jiném jádře se `nhbat start` odmítne spustit a `.ko` je nutné sestavit z
 |---|---|
 | `nh battery guard [status\|on\|off\|toggle]` | `status`, `start`, `stop`, `prepni` |
 | `nh battery limit 3.5` | `limit 3.5` |
+| `nh battery stop [80 [60] \| temp 45 \| off]` | `mez [80 [60] \| teplota 45 \| vyp]` |
+| `nh battery health [full]` | `zivotnost [mereni]` (`full` napřed změří odpor) |
 | `nh battery measure [jmeno]` | `mereni [jmeno]` (asi na půl minuty přeruší nabíjení) |
 | `nh battery history` | `historie` |
 
 Nastavení: `/data/adb/nh_battery.conf` (vznikne při prvním zapnutí). Data: `/data/adb/nh_battery/`.
+
+## Konec nabíjení
+`STOP_PROCENT` je mez, `START_PROCENT` místo, kde se začne znovu (bez něj o 5 níž). Platí, jen když hlídač běží.
+Na mezi telefon s připojeným kabelem jede z baterie (`input_suspend=1`), takže malý rozestup znamená časté
+krátké dobíjení. Odpojení kabelu nebo změna meze čekání na `START_PROCENT` zruší.
+
+## Kontrola životnosti
+- Verdikt podle kapacity: od 90 % jako nová, od 80 % dobrá, od 70 % opotřebovaná, níž na výměnu.
+  Vlastní měření (hlídač ho uloží po nabití aspoň o 40 % v kuse) má přednost před údajem telefonu.
+- Cykly, naučenou kapacitu a rozdělení nabíjení (`cycle_counts`, 8 počítadel po 12,5 %) vede telefon, ne baterie.
+  Po výměně baterie mohou zůstat staré, proto `health` hlásí rozdíl proti vlastnímu měření od 10 %.
+- `bms/soh` se záměrně neukazuje: ovladač tu hodnotu neměří, jen vrací, co do něj zapsal někdo jiný.
+- Odhad do 70 % počítá s rovnoměrným úbytkem, je jen orientační.
+- Jednou denně se do `mereni.csv` uloží kapacita a cykly (při `health` nebo za běhu hlídače), z toho je řádek Vývoj.
 
 ## Na co pozor
 - `battery_charging_enabled=0` nabíjení nezastaví, když běží nábojová pumpa bq2597x. Používá se

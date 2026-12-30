@@ -19,10 +19,22 @@ vola "limit s čárkou" "nhbat limit 3,5" bat limit 3,5
 vola "measure" "nhbat mereni" battery measure
 vola "measure jméno" "nhbat mereni nova" battery measure nova
 vola "history" "nhbat historie" battery history
+vola "stop výpis" "nhbat mez" sys battery stop
+vola "stop 80" "nhbat mez 80" sys battery stop 80
+vola "stop 80%" "nhbat mez 80" battery stop 80%
+vola "stop 80 60" "nhbat mez 80 60" battery stop 80 60
+vola "stop off" "nhbat mez vyp" battery stop off
+vola "stop temp" "nhbat mez teplota 45" battery stop temp 45
+vola "health" "nhbat zivotnost" sys battery health
+vola "health full" "nhbat zivotnost mereni" battery health full
 
 for a in '3;id' '3 4' "3'" '$(id)' '3"' ''; do
     spust battery limit "$a"; je "limit '$a' odmítnut" "$([ $RC -ne 0 ] && [ ! -s "$T/volani" ] && echo ano)" ano
 done
+for a in "80 60 5" "temp" "temp 45 5" "off 5" '80 3;id' '$(id)'; do
+    spust battery stop $a; je "stop $a odmítnut" "$([ $RC -ne 0 ] && [ ! -s "$T/volani" ] && echo ano)" ano
+done
+spust battery health nesmysl; je "health nesmysl" "$RC|$(cat "$T/volani")" "1|"
 spust battery guard nesmysl; je "neznámá akce" "$RC|$(cat "$T/volani")" "1|"
 spust battery nesmysl; je "neznámý podpříkaz" "$RC|$(cat "$T/volani")" "1|"
 for c in "battery" "sys battery" "system bat"; do

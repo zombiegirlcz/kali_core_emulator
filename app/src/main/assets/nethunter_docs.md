@@ -205,6 +205,8 @@ Tyto příkazy volají lokální API server (`127.0.0.1:1337`) a umožňují ovl
 | `nh system battery` | Vypíše aktuální stav baterie ve formátu JSON. | `nh system battery` |
 | `nh battery guard [on\|off\|toggle]` | Stav a přepnutí hlídače nabíjení (root, Magisk modul `nh_battery`, po startu telefonu vždy vypnutý). | `nh battery guard on` |
 | `nh battery limit <A>` | Nejvyšší nabíjecí proud 0.5–4.0 A (root, `nh_battery`). | `nh battery limit 3.5` |
+| `nh battery stop [<%> [<znovu od>] \| temp <°C> \| off]` | Kde nabíjení skončí a kdy zase začne (root, `nh_battery`, platí se zapnutým hlídačem). Bez parametrů vypíše nastavení. | `nh battery stop 80 60` |
+| `nh battery health [full]` | Kontrola životnosti baterie: kapacita, cykly, odpor, odhad, verdikt; `full` navíc změří odpor (root, `nh_battery`). | `nh battery health` |
 | `nh battery measure [jméno]` | Změří vnitřní odpor baterie, asi na půl minuty přeruší nabíjení. Výpis: `nh battery history`. | `nh battery measure nova` |
 | `nh system toast <msg>` | Zobrazí na obrazovce vyskakovací Toast upozornění. | `nh system toast "Úkol úspěšně dokončen!"` |
 | `nh system vibrate [ms]` | Rozvibruje zařízení (výchozí doba je 500ms). | `nh system vibrate 1000` |
