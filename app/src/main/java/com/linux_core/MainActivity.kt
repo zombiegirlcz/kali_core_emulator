@@ -2011,7 +2011,7 @@ fun MainScreen() {
                                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                         )
                                         Text(
-                                            text = "/storage/self/primary → /sdcard, /mnt/sdcard, /storage/emulated/0 (mód D)",
+                                            text = "/storage/self/primary → /sdcard, /mnt/sdcard, /storage/emulated/0 + SD karta/USB (mód D)",
                                             color = Color.Gray,
                                             fontSize = 10.sp,
                                             fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,

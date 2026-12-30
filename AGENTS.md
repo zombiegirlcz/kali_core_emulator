@@ -481,7 +481,10 @@ explicitní seznam proměnných (navíc proti referenci `LANG`/`LC_CTYPE`, `NETH
 `--kernel-release` mimo M). `-b /dev/urandom:/dev/random` vždy (mimo M). Storage = jeden zdroj
 `/storage/self/primary` bindnutý do `/mnt/sdcard`, `/sdcard`, `/storage/emulated/0`,
 `/storage/self/primary`, bez bindu celého `/storage` (gate `NH_MOUNT_STORAGE` = přepínač
-„Shared Storage" v MainActivity). Navíc proti referenci jen `ipc`/`share` a uživatelské
+„Shared Storage" v MainActivity). Od 2026-12-30 pod stejným přepínačem i externí svazky (SD karta,
+USB) na `/storage/<UUID>`: `external_volumes()` je čte z `/proc/self/mounts`. **Celé `/storage`
+nebindovat** — appka ji nesmí vypsat (0710 shell:everybody), `ls /storage` v guestu pak padá na
+EACCES (ověřeno). Navíc proti referenci jen `ipc`/`share` a uživatelské
 `NH_EXTRA_MOUNTS`/`--bind`.
 CLI flagy `boot` (kdekoli **před** `--`, za `--` se nesahá): `-d`/`-i`/`-m` (mód, přebije env),
 `-b src:dest` / `--bind src:dest` / `--bind=src:dest`, `--shared-tmp` (`-b $FILES_DIR/tmp:/tmp`
@@ -751,7 +754,10 @@ v D přes bind celého `ipc`, v I/M bindem jen toho podadresáře („fake host_
 v izolaci nevidět). Ctrl-C zabíjí strom příkazu **z hosta** (`pgrep -P`), ne job controlem guest shellu.
 `nh distro login <distro> --tmux[=jméno]` = `ltmux` session `nh-<distro>[-jméno]` (tmux server na hostu,
 panely = `usr/bin/boot-tmux-shell`, generuje `nh`). Test: `ashell -c "sh <repo>/tools/test-boot-session.sh"`
-(BOOT=… / DISTRO=… / SKIP_TMUX=1). **tmux v módu D funguje** (ověřeno 2026-10-10, attach i capture-pane).
+(BOOT=… / DISTRO=… / SKIP_TMUX=1), start a svazky `tools/test-boot-start.sh` (izolovaný FILES_DIR).
+**Úklid mrtvých sessions nesmí shodit start (2026-12-30):** `session_purge` bez `|| true` + `set -e`
++ `files/ipc` s módem 000 = tichý `exit 1`, každý pokus smazal jeden mrtvý záznam → naskočilo to až
+na N-tý. `nh_session_start` teď `ipc` vrací na 700; kdo ji na 000 nastavil, není známo. **tmux v módu D funguje** (ověřeno 2026-10-10, attach i capture-pane).
 
 **Launcher:** flag `-E` pro proot **neexistuje** — LD_PRELOAD/PROOT_LOADER se v guestu řeší přes
 `/bin/sh -c 'unset LD_PRELOAD PROOT_LOADER; exec "$@"'` před prvním exec.

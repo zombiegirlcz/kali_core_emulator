@@ -10,6 +10,7 @@
 #   PREFIX      — host usr prefix (default: /data/user/0/com.linux_core/files/usr)
 #   FILES_DIR   — app filesDir    (default: /data/user/0/com.linux_core/files)
 #   NH_MOUNT_STORAGE — "1" to bind /storage/self/primary (/sdcard, /storage/emulated/0, ...)
+#                      + připojené externí svazky (/storage/<UUID>: SD karta, USB)
 #   NH_EXTRA_MOUNTS  — additional -b flags (from root_settings)
 #   NH_EXTRA_BINDS   — additional -b flags (from nh distro login --bind)
 #   NH_CWD           — working dir override (su_daemon re-entry)
@@ -83,6 +84,14 @@ nh_session_start() {
     local sid
     sid=$(nh_session_id "$distro")
     mkdir -p "$SESSION_DIR"
+    # files/ipc ztratila práva (viděno 000): attach sessions ani úklid by do ní
+    # nemohly. Jen tahle jedna složka appky, nikdy rekurzivně, nikdy symlink.
+    # Pod rootem (sudo re-entry) testy projdou vždy, takže se nic nemění.
+    _f="$FILES_DIR/ipc"
+    if [ -d "$_f" ] && [ ! -L "$_f" ] && { [ ! -r "$_f" ] || [ ! -w "$_f" ] || [ ! -x "$_f" ]; }; then
+        chmod 700 "$_f" 2>/dev/null || true
+        log "opravena práva $_f na 700"
+    fi
     # úklid záznamů mrtvých sessions + starý nečtený formát <pid>.json
     for _f in "$SESSION_DIR"/*.pid; do
         [ -f "$_f" ] || continue
@@ -183,13 +192,15 @@ exec "$@"'
 session_purge() {
     local sid="$1" _n _v
     [ -n "$sid" ] || return 0
-    rm -f "$SESS_DIR/$sid.pid" "$SESS_DIR/$sid.info" "$FILES_DIR/tmp/boot-$sid.log" 2>/dev/null
-    rm -rf "$SESS_IPC/$sid" 2>/dev/null
+    # `|| true`: boot běží se `set -e`, neúspěšný úklid cizí mrtvé session by
+    # jinak tiše ukončil start (exit 1) — naskočilo by to až na N-tý pokus.
+    rm -f "$SESS_DIR/$sid.pid" "$SESS_DIR/$sid.info" "$FILES_DIR/tmp/boot-$sid.log" 2>/dev/null || true
+    rm -rf "$SESS_IPC/$sid" 2>/dev/null || true
     for _n in "$SESS_DIR"/name.*; do
         [ -f "$_n" ] || continue
         _v=""
         { read -r _v < "$_n"; } 2>/dev/null || true
-        if [ "$_v" = "$sid" ]; then rm -f "$_n"; fi
+        if [ "$_v" = "$sid" ]; then rm -f "$_n" 2>/dev/null || true; fi
     done
     return 0
 }
@@ -767,6 +778,21 @@ build_path() {
     echo "$_gp"
 }
 
+# ─── Externí svazky (SD karta, USB disk) ────────────────
+# Vypíše připojené /storage/<UUID>, jeden na řádek. Zdroj je mount tabulka:
+# samotnou /storage appka vypsat nesmí (0710 shell:everybody -> EACCES), proto
+# nejde použít glob a proto se do guestu nebinduje celá — `ls /storage` by tam
+# skončilo na Permission denied. Jména jen [A-Za-z0-9_-], bindy se dělí mezerou.
+external_volumes() {
+    local _m _v
+    grep ' /storage/' /proc/self/mounts 2>/dev/null | while read -r _ _m _; do
+        _v=${_m#/storage/}
+        case "$_v" in emulated|self|""|*[!A-Za-z0-9_-]*) continue ;; esac
+        if [ -d "$_m" ] && [ -x "$_m" ]; then echo "$_m"; fi
+    done
+    return 0
+}
+
 # ─── Assemble bind mounts ───────────────────────────────
 build_binds() {
     # $1 = distro name for sysdata/shm
@@ -809,6 +835,11 @@ build_binds() {
         if [ "$NH_MOUNT_STORAGE" = "1" ] && [ -d /storage/self/primary ]; then
             for _t in /mnt/sdcard /sdcard /storage/emulated/0 /storage/self/primary; do
                 _binds="$_binds -b /storage/self/primary:$_t"
+            done
+            # Externí svazky na stejnou cestu jako v Androidu. Karta vložená za
+            # běhu se ukáže až v nové session.
+            for _t in $(external_volumes); do
+                _binds="$_binds -b $_t"
             done
         fi
         for _p in /apex /odm /product /system /system_ext /vendor; do
