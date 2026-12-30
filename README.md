@@ -55,6 +55,9 @@ The application starts a loopback API server listening at `127.0.0.1:1337` on th
 | Command | Category | Action | Example |
 | :--- | :--- | :--- | :--- |
 | `nh system battery` | system | Retrieve detailed battery status in JSON | `nh system battery` |
+| `nh battery guard [on\|off\|toggle]` | battery | Charging guard status / switch (root, Magisk `nh_battery`) | `nh battery guard on` |
+| `nh battery limit <A>` | battery | Max charging current, 0.5–4.0 A (root, Magisk `nh_battery`) | `nh battery limit 3.5` |
+| `nh battery measure [name]` / `history` | battery | Measure battery internal resistance / list saved measurements | `nh battery measure nova` |
 | `nh system volume [N]` | system | Get or set media volume (0-15) | `nh system volume 10` |
 | `nh system torch on\|off` | system | Turn the device flashlight on or off | `nh system torch on` |
 | `nh system vibrate [ms]` | system | Vibrate the device (default 500ms) | `nh system vibrate 1000` |
@@ -496,6 +499,12 @@ min=max, přežije jen do rebootu) a `cpuctl pin <maska> <pid>`.
 Build: `zsh mbuild native` (kompiluje `app/src/main/cpp/cpuctl.c` → `magisk-modules/nh_cpuctl/system/bin/cpuctl`).
 Zip: `cd magisk-modules && python3 magiskb.py` (všechny moduly) nebo `python3 magiskb.py nh_cpuctl` → `nh_cpuctl-v1.0.zip`.
 Instalace: `su -c '/product/bin/magisk --install-module nh_cpuctl-v1.0.zip'`, reboot.
+
+### Magisk modul `nh_battery` (volitelný, root, jen Redmi Note 10 Pro)
+
+Limit nabíjecího proudu (0,5–4 A) a hlídač teploty baterie, ovládání `nh battery guard|limit|measure|history`
+nebo tlačítkem Akce v Magisku. Po startu telefonu je vždy vypnutý. Jaderný modul `.ko` je sestavený pro jedno
+konkrétní jádro a nestaví se v CI. Podrobnosti: `magisk-modules/nh_battery/README.md`.
 
 ---
 

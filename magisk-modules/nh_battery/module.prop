@@ -1,0 +1,6 @@
+id=nh_battery
+name=Hlídač baterie
+version=v1.0
+versionCode=1
+author=zombiegirlcz
+description=[VYPNUTO] Vlastní limit nabíjení a hlídání teploty. Zapíná a vypíná se tlačítkem Akce, po startu telefonu je vždy vypnuto. Nastavení: /data/adb/nh_battery.conf

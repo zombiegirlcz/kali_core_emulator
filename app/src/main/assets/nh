@@ -98,7 +98,7 @@ separator() {
 
 system_dispatch() {
     case "$1" in
-        battery|bat) system_battery ;;
+        battery|bat) shift; battery_dispatch "$@" ;;
         volume|vol) shift; system_volume "$@" ;;
         torch) shift; system_torch "$@" ;;
         vibrate|vib) shift; system_vibrate "$@" ;;
@@ -110,6 +110,40 @@ system_dispatch() {
         help|-h|--help) help_system ;;
         *) echo "Použití: nh system battery|volume|torch|vibrate|toast|clipboard|notification|speech|ashell"; echo "Pro nápovědu: nh system help"; exit 1 ;;
     esac
+}
+
+battery_dispatch() {
+    case "$1" in
+        ""|status)       system_battery ;;
+        guard)
+            case "${2:-status}" in
+                status)  battery_guard_ctl status ;;
+                on)      battery_guard_ctl start ;;
+                off)     battery_guard_ctl stop ;;
+                toggle)  battery_guard_ctl prepni ;;
+                *) echo "Použití: nh battery guard [status|on|off|toggle]"; exit 1 ;;
+            esac ;;
+        limit)
+            [ $# -eq 2 ] || { echo "Použití: nh battery limit <0.5-4.0>  (ampéry)"; exit 1; }
+            battery_guard_ctl limit "$2" ;;
+        measure)
+            if [ -n "$2" ]; then battery_guard_ctl mereni "$2"; else battery_guard_ctl mereni; fi ;;
+        history)         battery_guard_ctl historie ;;
+        help|-h|--help)  help_battery ;;
+        *) echo "Použití: nh battery [status] | guard [on|off|toggle] | limit <A> | measure [jméno] | history"
+           echo "Pro nápovědu: nh battery help"; exit 1 ;;
+    esac
+}
+
+# Hlídač a limit nabíjení řídí volitelný Magisk modul nh_battery (root, jen sweet).
+# Holé `nh battery` ho záměrně nevolá, aby nežádalo o root.
+# Argumenty jen [A-Za-z0-9.,_-] → bezpečné v su -c.
+battery_guard_ctl() {  # <args…>
+    local a bin=/data/adb/modules/nh_battery/nhbat
+    for a in "$@"; do
+        case "$a" in ''|*[!A-Za-z0-9.,_-]*) echo "nh battery: neplatný argument '$a'" >&2; return 2 ;; esac
+    done
+    ashell -c "su -c 'if [ -f $bin ]; then /system/bin/sh $bin $*; else echo \"Chybí Magisk modul nh_battery (magisk-modules/nh_battery).\"; exit 3; fi'" </dev/null
 }
 
 system_battery() {
@@ -2776,6 +2810,7 @@ help_dispatch() {
     local topic="$1"
     case "$topic" in
         system|sys)              help_system ;;
+        battery|bat)             help_battery ;;
         network|net)             help_network ;;
         vpn)                      help_vpn ;;
         agent|ai)                 help_agent ;;
@@ -2806,6 +2841,7 @@ help_dispatch() {
             echo "  ${WHITE}${BOLD}KATEGORIE A ALIASE:${RST}"
             echo ""
             printf "  ${CYAN}%-18s${RST} %-12s ${DIM}%s${RST}\n" "system" "(sys)" "Baterie, hlasitost, svítilna, vibrace, toast, schránka, notifikace, řeč"
+            printf "  ${CYAN}%-18s${RST} %-12s ${DIM}%s${RST}\n" "battery" "(bat)" "Stav baterie, limit nabíjení, hlídač teploty (Magisk nh_battery)"
             printf "  ${CYAN}%-18s${RST} %-12s ${DIM}%s${RST}\n" "network" "(net)" "Wi-Fi (scan/connect), mobilní síť, GPS lokace, TerminalMap, ifconfig"
             printf "  ${CYAN}%-18s${RST} %-12s ${DIM}%s${RST}\n" "vpn" "" "Sledování provozu, TLS MITM, AI verdikty, bypass, ignore relace, SNI fallback"
             printf "  ${CYAN}%-18s${RST} %-12s ${DIM}%s${RST}\n" "device" "(dev)" "Device Admin, baterie opt., dotyková gesta (tap/swipe/text/scroll), accessibility UI"
@@ -2845,6 +2881,7 @@ help_system() {
     echo "  ${WHITE}${BOLD}SYSTEM (sys)${RST} ${DIM}– Interakce se systémovými funkcemi Androidu${RST}"
     separator
     echo "  ${GREEN}battery${RST}                         Stav baterie (procento, grafický ukazatel, teplota, napětí, nabíjení)"
+    echo "  ${GREEN}battery guard|limit|measure${RST}    Hlídač a limit nabíjení (viz nh battery help)"
     echo "  ${GREEN}volume [level]${RST}                 Zobrazit nebo nastavit hlasitost hudby (0-15)"
     echo "  ${GREEN}torch <on|off>${RST}                 Zapnout nebo vypnout svítilnu LED"
     echo "  ${GREEN}vibrate [ms]${RST}                   Vibrace zařízení na zadanou dobu (výchozí: 500 ms)"
@@ -2860,6 +2897,28 @@ help_system() {
     echo "    nh system torch on"
     echo '    nh system clipboard set "Tajný klíč 12345"'
     echo '    nh system toast "Operace dokončena"'
+    echo ""
+}
+
+help_battery() {
+    banner
+    echo ""
+    echo "  ${WHITE}${BOLD}BATTERY (bat)${RST} ${DIM}– Stav baterie, limit nabíjení a hlídač${RST}"
+    separator
+    echo "  ${GREEN}[status]${RST}                        Stav baterie (bez rootu)"
+    echo "  ${GREEN}guard [status]${RST}                  Stav hlídače a co právě omezuje nabíjecí proud"
+    echo "  ${GREEN}guard <on|off|toggle>${RST}           Zapnout / vypnout hlídač (po startu telefonu je vždy vypnutý)"
+    echo "  ${GREEN}limit <0.5-4.0>${RST}                 Nejvyšší nabíjecí proud v ampérech"
+    echo "  ${GREEN}measure [jméno]${RST}                 Změřit vnitřní odpor (asi na půl minuty přeruší nabíjení)"
+    echo "  ${GREEN}history${RST}                         Uložená měření"
+    echo ""
+    echo "  ${DIM}guard, limit, measure a history potřebují root a Magisk modul nh_battery.${RST}"
+    echo "  ${DIM}Nastavení (teploty, procenta): /data/adb/nh_battery.conf${RST}"
+    echo ""
+    echo "  ${YELLOW}Příklady:${RST}"
+    echo "    nh battery"
+    echo "    nh battery guard on"
+    echo "    nh battery limit 3.5"
     echo ""
 }
 
@@ -3805,7 +3864,8 @@ list_cmds() {
     echo "  ${WHITE}${BOLD}Všechny dostupné příkazy (krátké aliasy):${RST}"
     echo ""
     for cmd in \
-        "sys battery" "sys volume [N]" "sys torch <on|off>" "sys vibrate [ms]" \
+        "sys battery" "battery guard [on|off|toggle]" "battery limit <A>" "battery measure [jméno]" "battery history" \
+        "sys volume [N]" "sys torch <on|off>" "sys vibrate [ms]" \
         "sys toast <msg>" "sys clipboard get|set [text]" "sys notification -t T -c C" "sys speech" \
         "net wifi [on|off|scan|connect]" "net cell" "net location" "net map" "net ifconfig [iface]" \
         "vpn status" "vpn start" "vpn stop" "vpn on" "vpn off" \
@@ -4877,6 +4937,7 @@ shift
 
 case "$CMD" in
     system|sys)             system_dispatch "$@" ;;
+    battery|bat)            battery_dispatch "$@" ;;
     clip)                   clip_dispatch "$@" ;;
     share)                  share_dispatch "$@" ;;
     network|net)            network_dispatch "$@" ;;

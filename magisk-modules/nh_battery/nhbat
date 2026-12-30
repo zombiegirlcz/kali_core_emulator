@@ -1,0 +1,320 @@
+#!/system/bin/sh
+# nhbat - hlídač baterie a vlastní limit nabíjení (Redmi Note 10 Pro)
+# Pozor: mksh na Androidu počítá ve 32 bitech, proto mA a mA*s, ne µA.
+
+PATH=/system/bin:$PATH
+PROG=${PROG:-/data/adb/modules/nh_battery}   # program a jaderný modul
+DIR=${DIR:-/data/adb/nh_battery}             # data: log, měření, stav
+JADRO=4.14.190-perf-g7da93debc0ee            # pro tohle jádro je .ko sestavený
+KONF=${KONF:-/data/adb/nh_battery.conf}
+PS=${PS:-/sys/class/power_supply}
+MOD=${MOD:-/sys/module/nh_battery/parameters}
+BAT=$PS/battery
+PIDF=$DIR/nhbat.pid
+LOG=$DIR/log.csv
+MER=$DIR/mereni.csv
+ZNACKA=$DIR/vypnuto      # existuje, dokud má nabíjení zastavené hlídač
+ZPOMALENO_MA=2000
+
+cti() { cat "$1" 2>/dev/null; }
+je_cislo() { case "$1" in ''|-|*[!0-9-]*|?*-*) return 1;; esac; }
+
+# "3.5" nebo "3,5" -> 3500; jinak chyba
+na_ma() {
+  local v c d
+  v=$(echo "$1" | tr ',' '.')
+  case "$v" in ''|.*|*.|*[!0-9.]*|*.*.*) return 1;; esac
+  c=${v%%.*}; d=0
+  case "$v" in *.*) d=${v#*.};; esac
+  [ ${#c} -le 2 ] && [ ${#d} -le 3 ] || return 1
+  while [ ${#d} -lt 3 ]; do d=${d}0; done
+  while [ ${#d} -gt 1 ]; do case "$d" in 0*) d=${d#0};; *) break;; esac; done
+  while [ ${#c} -gt 1 ]; do case "$c" in 0*) c=${c#0};; *) break;; esac; done
+  echo $((c * 1000 + d))
+}
+
+vychozi_konf() {
+  LIMIT_MA=3500; NEOV_MA=3000; T_ZPOMAL=42; T_STOP=45; STOP_PROC=100; UPOZ=ano; CHYBY=
+}
+
+chyba_konf() { CHYBY="$CHYBY$1; "; }
+
+nacti_konf() {
+  local radek k h x
+  vychozi_konf
+  [ -f "$KONF" ] || return 0
+  while IFS= read -r radek || [ -n "$radek" ]; do
+    radek=$(echo "${radek%%#*}" | tr -d ' \t\r')
+    [ -n "$radek" ] || continue
+    k=${radek%%=*}; h=${radek#*=}
+    case "$k" in
+      LIMIT_A|LIMIT_NEOVERENA_A)
+        if x=$(na_ma "$h") && [ "$x" -ge 500 ] && [ "$x" -le 4000 ]; then
+          [ "$k" = LIMIT_A ] && LIMIT_MA=$x || NEOV_MA=$x
+        else chyba_konf "$k=$h musí být 0.5 až 4.0"; fi;;
+      TEPLOTA_ZPOMAL|TEPLOTA_STOP)
+        if je_cislo "$h" && [ "$h" -ge 30 ] && [ "$h" -le 48 ]; then
+          [ "$k" = TEPLOTA_STOP ] && T_STOP=$h || T_ZPOMAL=$h
+        else chyba_konf "$k=$h musí být 30 až 48"; fi;;
+      STOP_PROCENT)
+        if je_cislo "$h" && [ "$h" -ge 50 ] && [ "$h" -le 100 ]; then STOP_PROC=$h
+        else chyba_konf "$k=$h musí být 50 až 100"; fi;;
+      UPOZORNENI)
+        case "$h" in ano|ne) UPOZ=$h;; *) chyba_konf "$k=$h musí být ano nebo ne";; esac;;
+      *) chyba_konf "neznámá položka $k";;
+    esac
+  done < "$KONF"
+  if [ "$T_ZPOMAL" -ge "$T_STOP" ]; then
+    chyba_konf "TEPLOTA_ZPOMAL musí být nižší než TEPLOTA_STOP"
+    T_ZPOMAL=42; T_STOP=45
+  fi
+}
+
+# Čisté rozhodnutí: vstup teplota (desetiny °C) a procenta, mění jen S_* stavy.
+rozhodni() {
+  if ! je_cislo "$1"; then S_ZPOMAL=1; S_CIDLO=1
+  else
+    S_CIDLO=0
+    if [ "$1" -ge $((T_STOP * 10)) ]; then S_TEPLO=1
+    elif [ "$1" -lt $(((T_STOP - 5) * 10)) ]; then S_TEPLO=0; fi
+    if [ "$1" -ge $((T_ZPOMAL * 10)) ]; then S_ZPOMAL=1
+    elif [ "$1" -lt $(((T_ZPOMAL - 2) * 10)) ]; then S_ZPOMAL=0; fi
+  fi
+  if [ "$STOP_PROC" -ge 100 ]; then S_PLNO=0
+  elif je_cislo "$2"; then
+    if [ "$2" -ge "$STOP_PROC" ]; then S_PLNO=1
+    elif [ "$2" -le $((STOP_PROC - 5)) ]; then S_PLNO=0; fi
+  fi
+}
+
+mensi() { [ "$1" -lt "$2" ] && echo "$1" || echo "$2"; }
+zapis_kdyz_jiny() { [ "$(cti "$1")" = "$2" ] || echo "$2" > "$1"; }
+
+oznam() {
+  echo "$(date '+%F %T') $1" >> "$DIR/udalosti.log"
+  [ "$UPOZ" = ano ] && [ -z "$BEZ_OZNAMENI" ] &&
+    su 2000 -c "cmd notification post -t 'Baterie' nhbat '$1'" >/dev/null 2>&1
+}
+
+obnov_nabijeni() { echo 0 > "$BAT/input_suspend"; rm -f "$ZNACKA"; S_VYPNUTO=0; }
+
+uplatni() {
+  local l=$LIMIT_MA n=$NEOV_MA
+  if [ "$S_ZPOMAL" = 1 ]; then l=$(mensi $l $ZPOMALENO_MA); n=$(mensi $n $ZPOMALENO_MA); fi
+  zapis_kdyz_jiny "$MOD/unverified_ma" "$n"
+  zapis_kdyz_jiny "$MOD/limit_ma" "$l"
+  if [ "$S_TEPLO" = 1 ] || [ "$S_PLNO" = 1 ]; then
+    # battery_charging_enabled nestačí: při rychlém nabíjení jede nábojová pumpa dál
+    : > "$ZNACKA"; zapis_kdyz_jiny "$BAT/input_suspend" 1; S_VYPNUTO=1
+  elif [ "$S_VYPNUTO" = 1 ]; then obnov_nabijeni
+  fi
+}
+
+jmeno_bat() { local j; j=$(cti "$DIR/baterie"); echo "${j:-stara}"; }
+
+konec_nabijeni() { # $1 = plne|odhad
+  local d=$((M_SOC - M_OD)) kap prvni
+  if [ "$M_MEZERA" = 0 ] && [ $d -ge 40 ]; then
+    kap=$((M_MAS / 36 / d))
+    prvni=$(awk -F, -v j="$(jmeno_bat)" '$2==j && $3=="kapacita"{print $4; exit}' "$MER" 2>/dev/null)
+    echo "$(date '+%F %T'),$(jmeno_bat),kapacita,$kap,mAh,$1 $M_OD-$M_SOC %" >> "$MER"
+    if [ -n "$prvni" ] && [ $((kap * 100)) -lt $((prvni * 80)) ]; then
+      oznam "Kapacita klesla na $kap mAh, na začátku byla $prvni mAh"
+    fi
+  fi
+  M_BEZI=0
+}
+
+mer_nabijeni() { # stav procenta proud_mA cas
+  local dt
+  if [ "$1" = Charging ]; then
+    if [ "$M_BEZI" != 1 ]; then
+      M_BEZI=1; M_OD=$2; M_SOC=$2; M_MAS=0; M_MEZERA=0; M_CAS=$4; return
+    fi
+    dt=$(($4 - M_CAS)); M_CAS=$4; M_SOC=$2
+    [ $dt -gt 60 ] || [ $dt -lt 0 ] && M_MEZERA=1
+    M_MAS=$((M_MAS - $3 * dt))      # při nabíjení je proud záporný
+  elif [ "$M_BEZI" = 1 ]; then
+    if [ "$1" = Full ]; then M_SOC=$2; konec_nabijeni plne; else konec_nabijeni odhad; fi
+  fi
+}
+
+krok() {
+  local t soc st i v ov cas s_t=$S_TEPLO s_z=$S_ZPOMAL s_c=$S_CIDLO
+  nacti_konf
+  if [ "$CHYBY" != "$CHYBY_MIN" ]; then
+    [ -n "$CHYBY" ] && oznam "Chyba v nastavení, platí výchozí hodnota: $CHYBY"
+    CHYBY_MIN=$CHYBY
+  fi
+  t=$(cti $BAT/temp); soc=$(cti $BAT/capacity); st=$(cti $BAT/status)
+  i=$(cti $BAT/current_now); v=$(cti $BAT/voltage_now); ov=$(cti $PS/bms/authentic)
+  je_cislo "$i" && i=$((i / 1000)) || i=0
+  je_cislo "$v" && v=$((v / 1000)) || v=0
+  cas=$(date +%s)
+  rozhodni "$t" "$soc"
+  uplatni
+  [ "$S_TEPLO" = 1 ] && [ "$s_t" != 1 ] && oznam "Přehřátí $((t / 10)) °C, nabíjení zastaveno"
+  [ "$S_TEPLO" = 0 ] && [ "$s_t" = 1 ] && oznam "Baterie vychladla, nabíjení povoleno"
+  [ "$S_ZPOMAL" = 1 ] && [ "$s_z" != 1 ] && [ "$S_CIDLO" = 0 ] && [ "$S_TEPLO" = 0 ] &&
+    oznam "Baterie má $((t / 10)) °C, nabíjení zpomaleno na 2 A"
+  [ "$S_CIDLO" = 1 ] && [ "$s_c" != 1 ] && oznam "Nejde přečíst teplotu baterie, nabíjení zpomaleno na 2 A"
+  if [ "$ov" != "$OV_MIN" ]; then
+    [ "$ov" = 0 ] && oznam "Baterie neprošla ověřením, limit $NEOV_MA mA"
+    OV_MIN=$ov
+  fi
+  je_cislo "$soc" && mer_nabijeni "$st" "$soc" "$i" "$cas"
+  INTERVAL=30; [ "$st" = Charging ] || [ "$S_VYPNUTO" = 1 ] && INTERVAL=5
+  if [ -z "$L_CAS" ] || [ "$st" != "$L_STAV" ] || [ $((cas - L_CAS)) -ge $([ "$st" = Charging ] && echo 60 || echo 600) ]; then
+    [ -s "$LOG" ] || echo "cas,stav,procenta,teplota_dC,proud_mA,napeti_mV,overena,modul" > "$LOG"
+    echo "$(date '+%F %T'),$st,$soc,$t,$i,$v,$ov,$(cti $MOD/status)" >> "$LOG"
+    [ "$(wc -c < "$LOG")" -gt 524288 ] && mv "$LOG" "$LOG.1"
+    L_CAS=$cas; L_STAV=$st
+  fi
+}
+
+uklid() {
+  [ "$S_VYPNUTO" = 1 ] && obnov_nabijeni
+  rm -f "$PIDF"
+}
+
+smycka() {
+  echo $$ > "$PIDF"
+  [ -e "$ZNACKA" ] && S_VYPNUTO=1   # předchozí hlídač spadl se zastaveným nabíjením
+  trap 'uklid; exit 0' TERM INT HUP
+  while :; do krok; sleep $INTERVAL & wait $!; done
+}
+
+pid_hlidace() {
+  local p; p=$(cti "$PIDF")
+  je_cislo "$p" && grep -q nhbat "/proc/$p/cmdline" 2>/dev/null && echo "$p"
+}
+
+nova_konf() {
+  [ -f "$KONF" ] || cat > "$KONF" <<'K'
+LIMIT_A=3.5            # nejvyšší nabíjecí proud, 0.5 až 4.0
+LIMIT_NEOVERENA_A=3.0  # totéž, když baterie neprojde ověřením
+TEPLOTA_ZPOMAL=42      # °C: od této teploty jen 2 A
+TEPLOTA_STOP=45        # °C: nabíjení se zastaví, znovu začne o 5 °C níž
+STOP_PROCENT=100       # kde nabíjení skončí; 80 baterii šetří
+UPOZORNENI=ano         # oznámení v telefonu při problému: ano / ne
+K
+}
+
+p_start() {
+  nova_konf; nacti_konf
+  [ -n "$CHYBY" ] && echo "Pozor, chyba v $KONF: $CHYBY"
+  if [ "$(uname -r)" != "$JADRO" ]; then
+    echo "Telefon má jiné jádro ($(uname -r)), modul se musí sestavit znovu."; return 1
+  fi
+  mkdir -p "$DIR"
+  [ -d "$MOD" ] || insmod "$PROG/nh_battery.ko" limit_ma=$LIMIT_MA unverified_ma=$NEOV_MA || return 1
+  if [ -n "$(pid_hlidace)" ]; then echo "Hlídač už běží."; return 0; fi
+  setsid /system/bin/sh "$PROG/nhbat" _smycka </dev/null >/dev/null 2>&1 &
+  sleep 2
+  [ -n "$(pid_hlidace)" ] || { echo "Hlídač se nespustil."; return 1; }
+  popis ZAPNUTO; echo "Hlídač běží, po restartu telefonu bude vypnutý."
+}
+
+p_stop() {
+  local p n=0; p=$(pid_hlidace)
+  if [ -n "$p" ]; then
+    kill "$p"
+    while [ -d "/proc/$p" ] && [ $n -lt 10 ]; do sleep 0.5; n=$((n + 1)); done
+    [ -d "/proc/$p" ] && { echo "Hlídač se neukončil."; return 1; }
+  fi
+  [ -e "$ZNACKA" ] && obnov_nabijeni
+  [ -d "$MOD" ] && { rmmod nh_battery || return 1; }
+  popis VYPNUTO; echo "Vypnuto, platí původní chování telefonu."
+}
+
+# stav na začátku popisu, aby byl vidět v seznamu modulů Magisku
+popis() { sed -i "s/^description=\[[A-Z]*\]/description=[$1]/" "$PROG/module.prop" 2>/dev/null; }
+
+p_prepni() {
+  if [ -n "$(pid_hlidace)" ]; then p_stop; else p_start && { echo; p_status; }; fi
+}
+
+p_po_startu() {
+  # jaderný modul ani input_suspend restart nepřežijí, zbývají jen soubory
+  if [ -z "$(pid_hlidace)" ]; then rm -f "$PIDF" "$ZNACKA"; popis VYPNUTO; fi
+}
+
+p_limit() {
+  local x
+  if ! x=$(na_ma "$1") || [ "$x" -lt 500 ] || [ "$x" -gt 4000 ]; then
+    echo "Limit musí být 0.5 až 4.0 A, třeba: nhbat limit 3.5"; return 1
+  fi
+  nova_konf
+  if grep -q '^LIMIT_A=' "$KONF"; then sed -i "s/^LIMIT_A=[^ #]*/LIMIT_A=$(echo "$1" | tr ',' '.')/" "$KONF"
+  else echo "LIMIT_A=$(echo "$1" | tr ',' '.')" >> "$KONF"; fi
+  # sníží hned; zpomalení kvůli teplotě nepřebije, to řeší hlídač
+  [ -d "$MOD" ] && [ "$x" -lt "$(cti $MOD/limit_ma)" ] && echo "$x" > "$MOD/limit_ma"
+  if [ -n "$(pid_hlidace)" ]; then echo "Limit je $1 A."
+  else echo "Uloženo: $1 A. Začne platit po: nhbat start"; fi
+}
+
+p_status() {
+  local st m i t eff kdo
+  nacti_konf
+  st=$(cti $BAT/status); i=$(cti $BAT/current_now); t=$(cti $BAT/temp); m=$(cti $MOD/status)
+  case "$st" in Charging) st=nabíjí;; Discharging) st=vybíjí;; Full) st=nabito;; "Not charging") st=nenabíjí;; esac
+  echo "Baterie:   $(cti $BAT/capacity) %, $st, $((t / 10)).$((t % 10)) °C, $((${i#-} / 1000)) mA"
+  [ "$(cti $PS/bms/authentic)" = 1 ] && echo "Ověření:   prošla" || echo "Ověření:   NEPROŠLA, limit $NEOV_MA mA"
+  if [ -n "$m" ]; then
+    eff=${m#*effective_ua=}; eff=${eff%% *}; kdo=${m#*client=}; kdo=${kdo%% *}
+    case "$kdo" in
+      THERMAL_DAEMON_VOTER) kdo="teplota telefonu";; NH_BATTERY_VOTER) kdo="tvoje nastavení";;
+      BATT_VERIFY_VOTER) kdo="neověřená baterie";; esac
+    echo "Limit:     nastaveno $(cti $MOD/limit_ma) mA, teď platí $((eff / 1000)) mA (určuje: $kdo)"
+  else echo "Limit:     modul není načtený, platí původní chování telefonu"; fi
+  [ -n "$(pid_hlidace)" ] && echo "Hlídač:    běží" || echo "Hlídač:    neběží"
+  [ "$(cti $BAT/input_suspend)" = 1 ] && echo "Pozor:     nabíjení je právě vypnuté"
+  [ -n "$CHYBY" ] && echo "Chyba v nastavení: $CHYBY"
+  [ -s "$DIR/udalosti.log" ] && { echo "Poslední události:"; tail -3 "$DIR/udalosti.log"; }
+  return 0
+}
+
+p_mereni() {
+  local f=$DIR/vzorky.tmp k n z p i v vys pripojeno=0
+  case "$1" in *[!A-Za-z0-9_-]*) echo "Jméno baterie: jen písmena bez diakritiky, číslice, - a _"; return 1;; esac
+  [ -n "$1" ] && echo "$1" > "$DIR/baterie"
+  [ "$(cti $BAT/capacity)" -ge 20 ] || { echo "Měření potřebuje aspoň 20 % baterie."; return 1; }
+  if [ "$(cti $PS/usb/online)" = 1 ]; then
+    echo "Nabíjení se asi na půl minuty přeruší, pak se samo obnoví."
+    pripojeno=1; trap 'echo 0 > $BAT/input_suspend' EXIT; trap 'exit 1' TERM INT HUP
+    echo 1 > $BAT/input_suspend; sleep 4
+  fi
+  : > "$f"
+  for k in 1 2 3 4; do for z in 0 1; do
+    p=
+    [ $z = 1 ] && for n in 1 2 3 4 5 6; do timeout 3 sh -c 'while :; do :; done' & p="$p $!"; done
+    # proud a napětí musí být z téhož okamžiku, proto vestavěné read místo cat;
+    # první 0.6 s po změně zátěže se vynechá
+    sleep 0.6; n=0; while [ $n -lt 16 ]; do
+      read -r i < $BAT/current_now; read -r v < $BAT/voltage_now
+      echo "$i $v"; sleep 0.12; n=$((n + 1)); done >> "$f"
+    [ -n "$p" ] && wait $p 2>/dev/null
+  done; done
+  [ $pripojeno = 1 ] && { echo 0 > $BAT/input_suspend; trap - EXIT; }
+  # průměr z 8 vzorků potlačí šum, potom přímka napětí proti proudu
+  vys=$(awk '{sx+=$1/8e6; sy+=$2/8e6; if(NR%8) next; x=sx; y=sy; sx=sy=0; n++; a+=x; b+=y; c+=x*x; d+=x*y; e+=y*y; if(n==1||x<lo)lo=x; if(n==1||x>hi)hi=x}
+    END{vx=n*c-a*a; vy=n*e-b*b; vv=n*d-a*b; if(vx<=0||vy<=0){print "0 0 0"; exit}
+        printf "%.0f %.2f %.0f", -vv/vx*1000, vv*vv/(vx*vy), (hi-lo)*1000}' "$f")
+  set -- $vys
+  echo "Vnitřní odpor: $1 mΩ (shoda $2, změna proudu $3 mA)"
+  if ! awk -v q="$2" -v d="$3" 'BEGIN{exit !(q>=0.7 && d>=300)}'; then
+    echo "Měření není spolehlivé, neukládám. Zkus ho zopakovat v klidu."; return 1
+  fi
+  echo "$(date '+%F %T'),$(jmeno_bat),odpor,$1,mOhm,$(cti $BAT/capacity) % $(($(cti $BAT/temp) / 10)) C" >> "$MER"
+  echo "Kapacita podle telefonu: $(($(cti $PS/bms/charge_full) / 1000)) z $(($(cti $PS/bms/charge_full_design) / 1000)) mAh"
+  echo "Uloženo pro baterii: $(jmeno_bat)"
+}
+
+if [ -z "$NHBAT_LIB" ]; then
+  case "$1" in
+    start) p_start;; stop) p_stop;; prepni) p_prepni;; po_startu) p_po_startu;; ''|status) p_status;;
+    limit) p_limit "$2";; mereni) p_mereni "$2";;
+    historie) cti "$MER";; _smycka) smycka;;
+    *) echo "Použití: nhbat [status | start | stop | prepni | limit 3.5 | mereni [jmeno] | historie]"; exit 1;;
+  esac
+fi

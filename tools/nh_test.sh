@@ -105,6 +105,7 @@ run device global recents
 
 section "system"
 run system battery
+run battery guard status
 run system volume
 run system torch on
 run system vibrate 100

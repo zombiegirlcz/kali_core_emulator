@@ -1,0 +1,39 @@
+# nh_battery — vlastní limit nabíjení a hlídač baterie
+
+Volitelný Magisk modul (root) **jen pro Redmi Note 10 Pro (sweet), jádro `4.14.190-perf-g7da93debc0ee`**.
+Na jiném jádře se `nhbat start` odmítne spustit a `.ko` je nutné sestavit znovu.
+
+## Proč a jak
+- Cíl: nabíjet nejvýš 3 až 4 A, i s baterií, která neprojde ověřením čipu DS28E16 (jinak ji jádro omezí na 2 A).
+- `nh_battery.ko` (`src/nh_battery.c`) přidá hlas `NH_BATTERY_VOTER` do votable `FCC` (platí nejnižší hlas)
+  a změní hodnotu hlasu `BATT_VERIFY_VOTER`. Pevný strop 4 A. Tepelné omezení, JEITA a napětí zůstávají
+  beze změny. `rmmod` vrací původní hodnoty.
+- `nhbat` je hlídač v shellu (`/system/bin/sh`): při přehřátí zpomalí a pak zastaví nabíjení, loguje a posílá oznámení.
+- **Po startu telefonu je vždy vypnuto.** Zapíná ho uživatel tlačítkem Akce (`action.sh` přepíná) nebo z CLI.
+  `service.sh` po startu jen uklidí stav. Autostart nepřidávat, je to pojistka proti bootloopu.
+- Zamítnuto: přepsat `mi,fcc-batt-unverify-ua` v device tree (nutný flash, riziko bootloopu).
+
+## Ovládání
+| Z prootu | Na hostu (`/data/adb/modules/nh_battery/nhbat …`) |
+|---|---|
+| `nh battery guard [status\|on\|off\|toggle]` | `status`, `start`, `stop`, `prepni` |
+| `nh battery limit 3.5` | `limit 3.5` |
+| `nh battery measure [jmeno]` | `mereni [jmeno]` (asi na půl minuty přeruší nabíjení) |
+| `nh battery history` | `historie` |
+
+Nastavení: `/data/adb/nh_battery.conf` (vznikne při prvním zapnutí). Data: `/data/adb/nh_battery/`.
+
+## Na co pozor
+- `battery_charging_enabled=0` nabíjení nezastaví, když běží nábojová pumpa bq2597x. Používá se
+  `input_suspend=1`; telefon pak jede z baterie.
+- Od tepelného stupně 13 (`charge_control_limit`) ovladač pumpu sám vypne a nabíjí se pomalu z 5 V.
+- `panic_on_oops=1`: chyba modulu znamená restart. Novou verzi `.ko` načíst nejdřív s `dry_run=1`.
+
+## Sestavení, testy, instalace
+`.ko` se nestaví v CI ani na Modalu: potřebuje strom jádra se symvers vytaženými z telefonu
+(`/root/rtl88xxau-android`). Po změně `src/` je nutné commitnout i nový `.ko` a navýšit verzi v `module.prop`.
+
+    ARCH=arm64 make -C /root/rtl88xxau-android/ksrc-sweet-r-oss M=$PWD/src CC=gcc HOSTCFLAGS=-fcommon modules
+    cp src/nh_battery.ko .
+    sh tests/spust.sh                          # testy v shellu telefonu nad falešným sysfs
+    python3 ../magiskb.py nh_battery           # zip, instalace v aplikaci Magisk

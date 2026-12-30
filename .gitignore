@@ -153,6 +153,10 @@ app/src/main/assets/certs/google_attestation_root.key
 magisk-modules/*.zip
 !magisk-modules/*.sh
 !magisk-modules/nh_cpuctl/system/bin/cpuctl
+# mezivýsledky sestavení jaderného modulu (samotný nh_battery.ko se commituje)
+magisk-modules/nh_battery/src/*
+!magisk-modules/nh_battery/src/*.c
+!magisk-modules/nh_battery/src/Makefile
 # Old build artifacts
 app/build_old/
 
